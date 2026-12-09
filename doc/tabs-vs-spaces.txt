@@ -94,7 +94,7 @@ CONFIG                             *tabs-vs-spaces-tabs-vs-spaces.nvim-config*
 
 - `:TabsVsSpacesToggle` optional args `on` | `buf_on` | `off` | `buff_off`
 - `:TabsVsSpacesStandardize` works for current buffer or selected range `:'<,'>TabsVsSpacesStandardize`
-- `:TabsVsSpacesConvert` args `spaces_to_tabs` | `tabs_to_spaces` for current buffer or range.
+- `:TabsVsSpacesConvert tabs|spaces [width]` for current buffer or range. The target style is inferred from the buffer's current style; with `width`, indent levels are rescaled, otherwise columns are preserved.
 
 Command args work with completion.
 

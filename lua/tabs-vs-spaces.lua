@@ -54,6 +54,51 @@ local ignored_ft, ignored_bt = {}, {}
 local has_indent_bl = pcall(require, "indent_blankline")
 local has_tint, tint = pcall(require, "tint")
 
+-- Width-aware conversion (MIT, modifications Copyright © 2026 LandarVargan).
+local function indent_columns(line, tabstop)
+	local width = 0
+	for char in (line:match("^[\t ]*") or ""):gmatch(".") do
+		if char == "\t" then
+			width = width + tabstop - (width % tabstop)
+		else
+			width = width + 1
+		end
+	end
+	return width
+end
+
+local function indent_prefix(width, tabstop, spaces)
+	if spaces then return string.rep(" ", width) end
+	local tabs = math.floor(width / tabstop)
+	return string.rep("\t", tabs) .. string.rep(" ", width - tabs * tabstop)
+end
+
+-- Buffer options are not part of undo; restore them if the next change undoes
+-- back to the original text.
+local function track_undo(buf, lines, opts)
+	vim.defer_fn(function()
+		if not api.nvim_buf_is_valid(buf) then return end
+		vim.b[buf][PLUGIN .. "_undo"] = { lines = lines, opts = opts }
+		if vim.b[buf][PLUGIN .. "_undo_attached"] then return end
+		vim.b[buf][PLUGIN .. "_undo_attached"] = true
+		api.nvim_buf_attach(buf, false, {
+			on_lines = function()
+				vim.schedule(function()
+					local state = vim.b[buf][PLUGIN .. "_undo"]
+					if not state then return end
+					if vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), state.lines) then
+						for option, value in pairs(state.opts) do
+							vim.bo[buf][option] = value
+						end
+						vim.cmd.redrawstatus()
+					end
+					vim.b[buf][PLUGIN .. "_undo"] = nil
+				end)
+			end,
+		})
+	end, 100)
+end
+
 local function set_ignored()
 	for _, key in ipairs(config.ignore.filetypes) do
 		ignored_ft[key] = true
@@ -195,7 +240,38 @@ end
 
 ---@param indentation Indentaiton
 ---@param range 0|2
-function M.convert(indentation, range)
+---@param width? number new level width; rescales indent levels when given
+function M.convert(indentation, range, width)
+	if vim.bo.buftype ~= "" or not vim.bo.modifiable or vim.bo.readonly then return end
+	local buf = api.nvim_get_current_buf()
+	local previous = {
+		expandtab = vim.bo[buf].expandtab,
+		tabstop = vim.bo[buf].tabstop,
+		shiftwidth = vim.bo[buf].shiftwidth,
+		softtabstop = vim.bo[buf].softtabstop,
+	}
+	local original = api.nvim_buf_get_lines(buf, 0, -1, false)
+	local spaces = indentation == "tabs" -- source tabs -> target spaces
+	if width then
+		local old_ts = vim.bo.tabstop
+		local old_width = vim.bo.shiftwidth > 0 and vim.bo.shiftwidth or old_ts
+		local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+		for i, line in ipairs(lines) do
+			local whitespace = line:match("^[\t ]*")
+			if whitespace ~= "" then
+				local levels = math.floor(indent_columns(line, old_ts) / old_width + 0.5)
+				lines[i] = indent_prefix(levels * width, width, spaces) .. line:sub(#whitespace + 1)
+			end
+		end
+		vim.bo.expandtab = spaces
+		vim.bo.tabstop = width
+		vim.bo.shiftwidth = width
+		vim.bo.softtabstop = width
+		api.nvim_buf_set_lines(0, 0, -1, false, lines)
+		vim.cmd("noh")
+		track_undo(buf, original, previous)
+		return
+	end
 	local ts = vim.bo.tabstop
 	if indentation == "tabs" then
 		local pattern = [[s/\(^\s*\)\@<=\t/]] .. string.rep(" ", ts) .. "/ge"
@@ -209,6 +285,7 @@ function M.convert(indentation, range)
 		current_deviator = "spaces"
 	end
 	vim.cmd("noh")
+	track_undo(buf, original, previous)
 end
 
 ---@param range 0|2
@@ -258,12 +335,20 @@ local function create_cmds()
 	)
 
 	api.nvim_create_user_command(CLUSTER .. "Convert", function(opts)
-		local indentation = opts.args == "tabs_to_spaces" and "tabs" or opts.args == "spaces_to_tabs" and "spaces"
-		if not indentation then return end
-		M.convert(indentation, opts.range)
+		local args = vim.split(opts.args, "%s+")
+		local target = args[1]
+		if target ~= "tabs" and target ~= "spaces" then return end
+		local width = tonumber(args[2])
+		if get_denominator() == target and not width then
+			vim.bo.expandtab = target == "spaces"
+			vim.cmd("noh")
+			return
+		end
+		local source = target == "spaces" and "tabs" or "spaces"
+		M.convert(source, opts.range, width)
 	end, {
-		nargs = 1,
-		complete = function() return { "tabs_to_spaces", "spaces_to_tabs" } end,
+		nargs = "*",
+		complete = function() return { "tabs", "spaces" } end,
 		range = "%",
 	})
 end
